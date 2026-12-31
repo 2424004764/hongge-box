@@ -33,7 +33,7 @@ jobs:
       - name: Generate missing platform scaffolding
         working-directory: app
         run: |
-          flutter create --org com.family --project-name hongge_box --platforms=android,web .
+          flutter create --org com.fologde --project-name hongge_box --platforms=android,web .
           # 设置安卓桌面名称为“红歌匣子”并确保网络权限
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           sed -i 's/android:label="[^"]*"/android:label="红歌匣子"/g' "$MANIFEST"
@@ -133,7 +133,7 @@ jobs:
           cp app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk hongge-box-android-arm64.apk
           cp app/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk hongge-box-android-v7a.apk
           NOTES="红歌匣子 Android 独立安装包（Cloudflare R2 托管 · 固定正式签名版，后续更新可直接覆盖安装）
-          - 包名：\`com.family.hongge_box\`
+          - 包名：\`com.fologde.hongge_box\`
           - 绝大多数安卓手机请下载：**hongge-box-android-arm64.apk**（精简单架构版）
           - 极老款 32 位安卓手机请下载：hongge-box-android-v7a.apk
           - 功能：底部固定播控底座、一键离线缓存全部红歌、LRC 同步大字歌词、歌单加载提示与下拉刷新"
