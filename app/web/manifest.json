@@ -1,0 +1,11 @@
+{
+  "name": "红歌匣子",
+  "short_name": "红歌匣子",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#FAF4E8",
+  "theme_color": "#B71C1C",
+  "description": "专为长辈打造的极简红歌播放器",
+  "orientation": "portrait-primary",
+  "prefer_related_applications": false
+}

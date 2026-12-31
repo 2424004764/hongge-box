@@ -1,0 +1,60 @@
+name: Build H5 & Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java (for Android build)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate missing platform scaffolding
+        working-directory: app
+        run: |
+          flutter create --org com.family --project-name hongge_box --platforms=android,web .
+          # 设置安卓桌面名称为“红歌匣子”并确保网络权限
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          sed -i 's/android:label="[^"]*"/android:label="红歌匣子"/g' "$MANIFEST"
+          if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
+            sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' "$MANIFEST"
+          fi
+
+      - name: Install Flutter dependencies
+        working-directory: app
+        run: flutter pub get
+
+      - name: Build H5 (Web)
+        working-directory: app
+        run: flutter build web --release --base-href "/"
+
+      - name: Build Android APK
+        working-directory: app
+        run: flutter build apk --release
+
+      - name: Upload H5 Web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hongge-box-h5
+          path: app/build/web
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hongge-box-android-apk
+          path: app/build/app/outputs/flutter-apk/app-release.apk

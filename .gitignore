@@ -1,0 +1,25 @@
+# Secrets & local audio files (never commit to public repo)
+.env
+songs/*.mp3
+songs/*.m4a
+songs/*.wav
+songs/*.flac
+
+# Local compiled H5 preview
+dist-h5/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Flutter / Dart
+app/.dart_tool/
+app/.packages
+app/build/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/pubspec.lock
+
+# OS
+.DS_Store
