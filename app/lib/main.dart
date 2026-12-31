@@ -173,6 +173,7 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
         _currentIndex = idx;
         _isLoadingList = false;
       });
+      _scrollToCurrentSong(animate: false);
       await _loadAndPlayIndex(idx, autoPlay: !kIsWeb);
     }
 
@@ -206,12 +207,36 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
     });
 
     if (isInitial && result.songs.isNotEmpty) {
+      _scrollToCurrentSong(animate: false);
       if (!result.isDemo) {
         await _loadAndPlayIndex(idx, autoPlay: !kIsWeb);
       } else {
         await _loadLyricsForSong(result.songs[idx]);
       }
     }
+  }
+
+  void _scrollToCurrentSong({bool animate = true}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_listController.hasClients || _songs.isEmpty) return;
+      const double itemExtent = 84.0;
+      final viewport = _listController.position.viewportDimension;
+      final rawOffset =
+          (_currentIndex * itemExtent) - (viewport / 2) + (itemExtent / 2);
+      final target = rawOffset.clamp(
+        0.0,
+        _listController.position.maxScrollExtent,
+      );
+      if (animate) {
+        _listController.animateTo(
+          target,
+          duration: const Duration(milliseconds: 350),
+          curve: Curves.easeOutCubic,
+        );
+      } else {
+        _listController.jumpTo(target);
+      }
+    });
   }
 
   int _findSongIndex(List<Song> list, String? id) {
@@ -409,12 +434,14 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
     if (_songs.isEmpty) return;
     final prev = (_currentIndex - 1 + _songs.length) % _songs.length;
     await _loadAndPlayIndex(prev, autoPlay: true);
+    _scrollToCurrentSong(animate: true);
   }
 
   Future<void> _playNext() async {
     if (_songs.isEmpty) return;
     final next = (_currentIndex + 1) % _songs.length;
     await _loadAndPlayIndex(next, autoPlay: true);
+    _scrollToCurrentSong(animate: true);
   }
 
   Future<void> _handleSongCompleted() async {
