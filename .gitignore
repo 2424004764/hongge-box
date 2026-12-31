@@ -1,5 +1,8 @@
 # Secrets & local audio files (never commit to public repo)
 .env
+.keystore/
+*.jks
+*.p12
 songs/*.mp3
 songs/*.m4a
 songs/*.wav
