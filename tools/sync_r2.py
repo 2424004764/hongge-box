@@ -7,6 +7,7 @@ import hashlib
 import json
 import mimetypes
 import os
+import re
 import sys
 from pathlib import Path
 from urllib.parse import quote
@@ -26,9 +27,33 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SONGS_DIR = PROJECT_ROOT / "songs"
 
 
+HAS_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+LEADING_NUM_RE = re.compile(r"^\s*\d+\s*[、.．\-_\s]+\s*")
+
+
+def clean_song_title(raw: str) -> str:
+    """去掉歌名前面的序号（如 '17、'、'06.'、'26 - '）并清理多余空白。"""
+    cleaned = LEADING_NUM_RE.sub("", raw.strip()).strip()
+    return cleaned or raw.strip()
+
+
+def fix_gbk_mojibake(text: str) -> str:
+    """修复旧 MP3 中 GBK 编码被误按 Latin-1 解码导致的乱码。"""
+    if HAS_CJK_RE.search(text):
+        return text
+    try:
+        fixed = text.encode("latin-1").decode("gb18030")
+        if HAS_CJK_RE.search(fixed):
+            return fixed
+    except Exception:
+        pass
+    return text
+
+
 def read_audio_meta(path: Path) -> tuple[str, str, int]:
-    """优先读取音频内置标签（歌名、演唱者、时长），缺失时回退到文件名。"""
-    title = path.stem
+    """智能提取歌名、演唱者与时长：中文文件名优先（避免旧 MP3 标签乱码），并自动去掉序号前缀。"""
+    stem = path.stem
+    title = clean_song_title(stem)
     artist = "经典红歌"
     duration = 0
     if MutagenFile is None:
@@ -40,12 +65,17 @@ def read_audio_meta(path: Path) -> tuple[str, str, int]:
                 duration = int(round(audio.info.length))
             tags = getattr(audio, "tags", None)
             if tags:
-                t = tags.get("title")
-                if t and str(t[0]).strip():
-                    title = str(t[0]).strip()
+                # 仅当文件名本身不含中文（如 ap1000_xxx.mp3）时，才采用 ID3 歌名标签
+                if not HAS_CJK_RE.search(stem):
+                    t = tags.get("title")
+                    if t and str(t[0]).strip():
+                        fixed_t = fix_gbk_mojibake(str(t[0]).strip())
+                        title = clean_song_title(fixed_t)
                 a = tags.get("artist")
                 if a and str(a[0]).strip():
-                    artist = str(a[0]).strip()
+                    fixed_a = fix_gbk_mojibake(str(a[0]).strip())
+                    if HAS_CJK_RE.search(fixed_a):
+                        artist = fixed_a
     except Exception:
         pass
     return title, artist, duration

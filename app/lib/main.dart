@@ -70,6 +70,7 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
   int _currentIndex = 0;
   bool _isDemo = false;
   bool _isLoadingList = true;
+  bool _isSyncingCloud = true;
   bool _singleLoop = false;
   String? _notice;
   String? _playError;
@@ -183,6 +184,9 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
     String? lastSongId,
     bool isInitial = false,
   }) async {
+    if (mounted) {
+      setState(() => _isSyncingCloud = true);
+    }
     final result = await _playlistService.fetchCloudPlaylist();
     if (!mounted) return;
 
@@ -198,6 +202,7 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
       _notice = result.notice;
       _currentIndex = idx;
       _isLoadingList = false;
+      _isSyncingCloud = false;
     });
 
     if (isInitial && result.songs.isNotEmpty) {
@@ -692,6 +697,39 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
                   ),
                 ),
 
+                // 每次进入/同步云端歌单时显示明确 Loading 提示条
+                if (_isSyncingCloud)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
+                    ),
+                    color: const Color(0xFFFFF3E0),
+                    child: const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.5,
+                            color: Color(0xFFB71C1C),
+                          ),
+                        ),
+                        SizedBox(width: 10),
+                        Text(
+                          '正在加载最新红歌歌单...',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF8D3B00),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
                 // 提示条（如预览模式或网络提示）
                 if (_notice != null || _playError != null)
                   Container(
@@ -828,126 +866,150 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
                   ),
                 ),
 
-                // 上方主区域：超大字号可滚动红歌列表
+                // 上方主区域：超大字号可滚动红歌列表（支持下拉刷新）
                 Expanded(
                   child: _isLoadingList
                       ? const Center(
-                          child: CircularProgressIndicator(
-                            color: Color(0xFFB71C1C),
-                          ),
-                        )
-                      : ListView.separated(
-                          controller: _listController,
-                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                          itemCount: _songs.length,
-                          separatorBuilder: (_, __) =>
-                              const SizedBox(height: 10),
-                          itemBuilder: (context, index) {
-                            final item = _songs[index];
-                            final selected = index == _currentIndex;
-                            final isCached = _cachedSongIds.contains(item.id);
-                            return Material(
-                              color: selected
-                                  ? const Color(0xFFFDECE8)
-                                  : const Color(0xFFFFFCF6),
-                              borderRadius: BorderRadius.circular(16),
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(16),
-                                onTap: () =>
-                                    _loadAndPlayIndex(index, autoPlay: true),
-                                child: Container(
-                                  constraints:
-                                      const BoxConstraints(minHeight: 72),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 18,
-                                    vertical: 14,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(16),
-                                    border: Border.all(
-                                      color: selected
-                                          ? const Color(0xFFB71C1C)
-                                          : const Color(0xFFE8DCC8),
-                                      width: selected ? 2 : 1,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      SizedBox(
-                                        width: 40,
-                                        child: Text(
-                                          (index + 1)
-                                              .toString()
-                                              .padLeft(2, '0'),
-                                          style: TextStyle(
-                                            fontSize: 20,
-                                            fontWeight: FontWeight.w800,
-                                            color: selected
-                                                ? const Color(0xFFB71C1C)
-                                                : const Color(0xFF9C8475),
-                                          ),
-                                        ),
-                                      ),
-                                      Expanded(
-                                        child: Text(
-                                          item.title,
-                                          style: TextStyle(
-                                            fontSize: 23,
-                                            fontWeight: selected
-                                                ? FontWeight.w800
-                                                : FontWeight.w600,
-                                            color: selected
-                                                ? const Color(0xFFB71C1C)
-                                                : const Color(0xFF2C1E1A),
-                                          ),
-                                        ),
-                                      ),
-                                      if (isCached && !selected)
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 3,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFFE8F5E9),
-                                            borderRadius:
-                                                BorderRadius.circular(10),
-                                          ),
-                                          child: const Text(
-                                            '已存',
-                                            style: TextStyle(
-                                              fontSize: 14,
-                                              fontWeight: FontWeight.bold,
-                                              color: Color(0xFF2E7D32),
-                                            ),
-                                          ),
-                                        ),
-                                      if (selected)
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 10,
-                                            vertical: 4,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFFB71C1C),
-                                            borderRadius:
-                                                BorderRadius.circular(12),
-                                          ),
-                                          child: Text(
-                                            _isPlaying ? '播放中' : '当前',
-                                            style: const TextStyle(
-                                              fontSize: 15,
-                                              fontWeight: FontWeight.bold,
-                                              color: Colors.white,
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox(
+                                width: 42,
+                                height: 42,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 4,
+                                  color: Color(0xFFB71C1C),
                                 ),
                               ),
-                            );
-                          },
+                              SizedBox(height: 16),
+                              Text(
+                                '正在加载红歌歌单...',
+                                style: TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.bold,
+                                  color: Color(0xFF6D5850),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      : RefreshIndicator(
+                          color: const Color(0xFFB71C1C),
+                          onRefresh: () => _syncCloudPlaylist(isInitial: false),
+                          child: ListView.separated(
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            controller: _listController,
+                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                            itemCount: _songs.length,
+                            separatorBuilder: (_, __) =>
+                                const SizedBox(height: 10),
+                            itemBuilder: (context, index) {
+                              final item = _songs[index];
+                              final selected = index == _currentIndex;
+                              final isCached = _cachedSongIds.contains(item.id);
+                              return Material(
+                                color: selected
+                                    ? const Color(0xFFFDECE8)
+                                    : const Color(0xFFFFFCF6),
+                                borderRadius: BorderRadius.circular(16),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(16),
+                                  onTap: () =>
+                                      _loadAndPlayIndex(index, autoPlay: true),
+                                  child: Container(
+                                    constraints:
+                                        const BoxConstraints(minHeight: 72),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 18,
+                                      vertical: 14,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(16),
+                                      border: Border.all(
+                                        color: selected
+                                            ? const Color(0xFFB71C1C)
+                                            : const Color(0xFFE8DCC8),
+                                        width: selected ? 2 : 1,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        SizedBox(
+                                          width: 40,
+                                          child: Text(
+                                            (index + 1)
+                                                .toString()
+                                                .padLeft(2, '0'),
+                                            style: TextStyle(
+                                              fontSize: 20,
+                                              fontWeight: FontWeight.w800,
+                                              color: selected
+                                                  ? const Color(0xFFB71C1C)
+                                                  : const Color(0xFF9C8475),
+                                            ),
+                                          ),
+                                        ),
+                                        Expanded(
+                                          child: Text(
+                                            item.title,
+                                            style: TextStyle(
+                                              fontSize: 23,
+                                              fontWeight: selected
+                                                  ? FontWeight.w800
+                                                  : FontWeight.w600,
+                                              color: selected
+                                                  ? const Color(0xFFB71C1C)
+                                                  : const Color(0xFF2C1E1A),
+                                            ),
+                                          ),
+                                        ),
+                                        if (isCached && !selected)
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 3,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFFE8F5E9),
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                            ),
+                                            child: const Text(
+                                              '已存',
+                                              style: TextStyle(
+                                                fontSize: 14,
+                                                fontWeight: FontWeight.bold,
+                                                color: Color(0xFF2E7D32),
+                                              ),
+                                            ),
+                                          ),
+                                        if (selected)
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 4,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFFB71C1C),
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                            ),
+                                            child: Text(
+                                              _isPlaying ? '播放中' : '当前',
+                                              style: const TextStyle(
+                                                fontSize: 15,
+                                                fontWeight: FontWeight.bold,
+                                                color: Colors.white,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
                         ),
                 ),
 
