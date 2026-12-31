@@ -49,9 +49,9 @@ jobs:
         working-directory: app
         run: flutter build web --release --base-href "/"
 
-      - name: Build Android APK
+      - name: Build Android APK (split per ABI)
         working-directory: app
-        run: flutter build apk --release
+        run: flutter build apk --release --split-per-abi
 
       - name: Upload H5 Web artifact
         uses: actions/upload-artifact@v4
@@ -59,27 +59,30 @@ jobs:
           name: hongge-box-h5
           path: app/build/web
 
-      - name: Upload Android APK artifact
+      - name: Upload Android APK artifacts
         uses: actions/upload-artifact@v4
         with:
           name: hongge-box-android-apk
-          path: app/build/app/outputs/flutter-apk/app-release.apk
+          path: |
+            app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+            app/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
 
       - name: Publish Android APK to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp app/build/app/outputs/flutter-apk/app-release.apk hongge-box-android.apk
+          cp app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk hongge-box-android-arm64.apk
+          cp app/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk hongge-box-android-v7a.apk
           NOTES="红歌匣子 Android 独立安装包（Cloudflare R2 托管）
-          - 底部固定播控底座 + 上方大字可滚动歌单
-          - 支持一键离线缓存全部红歌（下完自动隐藏按钮）与边播边存
-          - 支持 LRC 同步大字歌词与全屏滚词模式
-          - 点击下方 hongge-box-android.apk 即可直接下载安装"
+          - 绝大多数安卓手机请下载：**hongge-box-android-arm64.apk**（精简单架构版）
+          - 极老款 32 位安卓手机请下载：hongge-box-android-v7a.apk
+          - 功能：底部固定播控底座、一键离线缓存全部红歌、LRC 同步大字歌词、R2 自动同步歌单"
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest hongge-box-android.apk --clobber
+            gh release delete-asset latest hongge-box-android.apk -y || true
+            gh release upload latest hongge-box-android-arm64.apk hongge-box-android-v7a.apk --clobber
             gh release edit latest --title "红歌匣子 最新版 (Android APK)" --notes "$NOTES"
           else
-            gh release create latest hongge-box-android.apk \
+            gh release create latest hongge-box-android-arm64.apk hongge-box-android-v7a.apk \
               --title "红歌匣子 最新版 (Android APK)" \
               --notes "$NOTES"
           fi
