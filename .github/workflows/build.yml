@@ -45,6 +45,10 @@ jobs:
         working-directory: app
         run: flutter pub get
 
+      - name: Generate Android & Web launcher icons
+        working-directory: app
+        run: dart run flutter_launcher_icons
+
       - name: Build H5 (Web)
         working-directory: app
         run: flutter build web --release --base-href "/"
