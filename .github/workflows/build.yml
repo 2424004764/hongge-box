@@ -3,7 +3,13 @@ name: Build H5 & Android APK
 on:
   push:
     branches: [main]
+    paths:
+      - 'app/**'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -58,3 +64,22 @@ jobs:
         with:
           name: hongge-box-android-apk
           path: app/build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Publish Android APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp app/build/app/outputs/flutter-apk/app-release.apk hongge-box-android.apk
+          NOTES="红歌匣子 Android 独立安装包（Cloudflare R2 托管）
+          - 底部固定播控底座 + 上方大字可滚动歌单
+          - 支持一键离线缓存全部红歌（下完自动隐藏按钮）与边播边存
+          - 支持 LRC 同步大字歌词与全屏滚词模式
+          - 点击下方 hongge-box-android.apk 即可直接下载安装"
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest hongge-box-android.apk --clobber
+            gh release edit latest --title "红歌匣子 最新版 (Android APK)" --notes "$NOTES"
+          else
+            gh release create latest hongge-box-android.apk \
+              --title "红歌匣子 最新版 (Android APK)" \
+              --notes "$NOTES"
+          fi

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""扫描本地 songs/ 目录，将音频同步到 Cloudflare R2 的 audio/ 目录并自动生成 playlist.json。"""
+"""扫描本地 songs/ 目录，将音频同步到 Cloudflare R2 的 audio/，同名歌词同步到 lyrics/，并自动生成 playlist.json。"""
+
+from __future__ import annotations
 
 import hashlib
 import json
@@ -19,24 +21,46 @@ except ImportError:
     MutagenFile = None
 
 SUPPORTED_EXTS = {".mp3", ".m4a", ".wav", ".ogg", ".aac"}
+LYRIC_EXTS = (".lrc", ".txt")
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SONGS_DIR = PROJECT_ROOT / "songs"
 
 
-def get_duration_seconds(path: Path) -> int:
+def read_audio_meta(path: Path) -> tuple[str, str, int]:
+    """优先读取音频内置标签（歌名、演唱者、时长），缺失时回退到文件名。"""
+    title = path.stem
+    artist = "经典红歌"
+    duration = 0
     if MutagenFile is None:
-        return 0
+        return title, artist, duration
     try:
-        audio = MutagenFile(path)
-        if audio and audio.info and getattr(audio.info, "length", None):
-            return int(round(audio.info.length))
+        audio = MutagenFile(path, easy=True)
+        if audio is not None:
+            if getattr(audio, "info", None) and getattr(audio.info, "length", None):
+                duration = int(round(audio.info.length))
+            tags = getattr(audio, "tags", None)
+            if tags:
+                t = tags.get("title")
+                if t and str(t[0]).strip():
+                    title = str(t[0]).strip()
+                a = tags.get("artist")
+                if a and str(a[0]).strip():
+                    artist = str(a[0]).strip()
     except Exception:
         pass
-    return 0
+    return title, artist, duration
 
 
 def make_song_id(filename: str) -> str:
     return hashlib.md5(filename.encode("utf-8")).hexdigest()[:12]
+
+
+def find_lyric_file(audio_path: Path) -> Path | None:
+    for ext in LYRIC_EXTS:
+        candidate = audio_path.with_suffix(ext)
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def main() -> None:
@@ -73,16 +97,18 @@ def main() -> None:
         region_name="auto",
     )
 
-    # 获取 R2 中已存在的 audio/ 对象，跳过同大小文件
+    # 获取 R2 中已存在的 audio/ 和 lyrics/ 对象，跳过同大小文件
     existing_sizes: dict[str, int] = {}
     paginator = s3.get_paginator("list_objects_v2")
-    for page in paginator.paginate(Bucket=bucket, Prefix="audio/"):
-        for obj in page.get("Contents", []):
-            existing_sizes[obj["Key"]] = obj["Size"]
+    for prefix in ("audio/", "lyrics/"):
+        for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+            for obj in page.get("Contents", []):
+                existing_sizes[obj["Key"]] = obj["Size"]
 
     playlist_songs = []
     uploaded_count = 0
     skipped_count = 0
+    lyrics_count = 0
 
     for file_path in files:
         key = f"audio/{file_path.name}"
@@ -105,16 +131,38 @@ def main() -> None:
             )
             uploaded_count += 1
 
+        # 检查同名 .lrc / .txt 歌词文件
+        lyric_url = None
+        lyric_path = find_lyric_file(file_path)
+        if lyric_path is not None:
+            lyric_key = f"lyrics/{lyric_path.name}"
+            lyric_size = lyric_path.stat().st_size
+            if existing_sizes.get(lyric_key) != lyric_size:
+                print(f"📝 正在上传歌词: {lyric_path.name}")
+                s3.upload_file(
+                    str(lyric_path),
+                    bucket,
+                    lyric_key,
+                    ExtraArgs={
+                        "ContentType": "text/plain; charset=utf-8",
+                        "CacheControl": "public, max-age=86400",
+                    },
+                )
+            lyric_url = f"{public_base}/lyrics/{quote(lyric_path.name)}"
+            lyrics_count += 1
+
         encoded_name = quote(file_path.name)
-        playlist_songs.append(
-            {
-                "id": make_song_id(file_path.name),
-                "title": file_path.stem,
-                "artist": "经典红歌",
-                "url": f"{public_base}/audio/{encoded_name}",
-                "duration": get_duration_seconds(file_path),
-            }
-        )
+        title, artist, duration = read_audio_meta(file_path)
+        item = {
+            "id": make_song_id(file_path.name),
+            "title": title,
+            "artist": artist,
+            "url": f"{public_base}/audio/{encoded_name}",
+            "duration": duration,
+        }
+        if lyric_url:
+            item["lyricUrl"] = lyric_url
+        playlist_songs.append(item)
 
     playlist_payload = json.dumps(
         {"version": 1, "count": len(playlist_songs), "songs": playlist_songs},
@@ -134,7 +182,10 @@ def main() -> None:
         print(f"❌ 上传 playlist.json 失败: {exc}")
         sys.exit(1)
 
-    print(f"\n✅ 同步完成！新上传 {uploaded_count} 首，跳过 {skipped_count} 首，歌单共 {len(playlist_songs)} 首。")
+    print(
+        f"\n✅ 同步完成！新上传音频 {uploaded_count} 首，跳过 {skipped_count} 首，"
+        f"匹配歌词 {lyrics_count} 首，歌单共 {len(playlist_songs)} 首。"
+    )
     print(f"🎵 歌单地址: {public_base}/playlist.json")
 
 
