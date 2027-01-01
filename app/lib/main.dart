@@ -53,9 +53,11 @@ class PlayerHomePage extends StatefulWidget {
   State<PlayerHomePage> createState() => _PlayerHomePageState();
 }
 
-class _PlayerHomePageState extends State<PlayerHomePage> {
+class _PlayerHomePageState extends State<PlayerHomePage>
+    with WidgetsBindingObserver {
   static const String _prefLastSongId = 'last_song_id_v1';
   static const String _prefSingleLoop = 'single_loop_v1';
+  static const String _prefPauseOnBackground = 'pause_on_background_v1';
 
   final AudioPlayer _player = AudioPlayer();
   final PlaylistService _playlistService = PlaylistService();
@@ -72,6 +74,8 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
   bool _isLoadingList = true;
   bool _isSyncingCloud = true;
   bool _singleLoop = false;
+  bool _pauseOnBackground = false;
+  bool _isInBackground = false;
   String? _notice;
   String? _playError;
 
@@ -120,17 +124,24 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initAudioAndData();
   }
 
-  Future<void> _initAudioAndData() async {
-    if (!kIsWeb) {
-      try {
-        final session = await AudioSession.instance;
-        await session.configure(const AudioSessionConfiguration.music());
-      } catch (_) {}
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final inBackground = state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached;
+    _isInBackground = inBackground;
+    if (inBackground && _pauseOnBackground) {
+      if (_player.playing || _isPlaying) {
+        _player.pause();
+      }
     }
+  }
 
+  Future<void> _initAudioAndData() async {
     _playerStateSub = _player.playerStateStream.listen((state) {
       if (!mounted) return;
       final buffering = state.processingState == ProcessingState.loading ||
@@ -156,9 +167,20 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
 
     final prefs = await SharedPreferences.getInstance();
     final savedLoop = prefs.getBool(_prefSingleLoop) ?? false;
+    final savedPauseOnBg = prefs.getBool(_prefPauseOnBackground) ?? false;
     final lastSongId = prefs.getString(_prefLastSongId);
     if (mounted) {
-      setState(() => _singleLoop = savedLoop);
+      setState(() {
+        _singleLoop = savedLoop;
+        _pauseOnBackground = savedPauseOnBg;
+      });
+    }
+
+    if (!kIsWeb) {
+      try {
+        final session = await AudioSession.instance;
+        await session.configure(const AudioSessionConfiguration.music());
+      } catch (_) {}
     }
 
     // 1. 先读本地缓存歌单实现 0ms 冷启动展示
@@ -348,7 +370,7 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
         // 边播边存：后台顺手缓存到本地
         _autoCacheInBackground(song);
       }
-      if (autoPlay) {
+      if (autoPlay && !(_pauseOnBackground && _isInBackground)) {
         await _player.play();
       }
     } catch (_) {
@@ -446,11 +468,16 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
 
   Future<void> _handleSongCompleted() async {
     if (_songs.isEmpty) return;
+    final shouldPlay = !(_pauseOnBackground && _isInBackground);
     if (_singleLoop) {
       await _player.seek(Duration.zero);
-      await _player.play();
+      if (shouldPlay) {
+        await _player.play();
+      }
     } else {
-      await _playNext();
+      final next = (_currentIndex + 1) % _songs.length;
+      await _loadAndPlayIndex(next, autoPlay: shouldPlay);
+      _scrollToCurrentSong(animate: true);
     }
   }
 
@@ -459,6 +486,12 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
     setState(() => _singleLoop = nextVal);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefSingleLoop, nextVal);
+  }
+
+  Future<void> _setPauseOnBackground(bool value) async {
+    setState(() => _pauseOnBackground = value);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefPauseOnBackground, value);
   }
 
   void _cycleSleepTimer() {
@@ -514,106 +547,219 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
     );
   }
 
-  Future<void> _openMaintenanceSheet() async {
-    final totalBytes = await _cacheService.getTotalCacheBytes();
-    if (!mounted) return;
-    final mbText = (totalBytes / (1024 * 1024)).toStringAsFixed(1);
+  void _openSettingsSheet() {
+    String? mbText;
+    bool requestedBytes = false;
 
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: const Color(0xFFFFFCF6),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  '家属维护菜单',
-                  style: TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF2C1E1A),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  '云端歌单地址：\n${AppConfig.playlistUrl}',
-                  style: const TextStyle(
-                    fontSize: 15,
-                    color: Color(0xFF6D5850),
-                    height: 1.5,
-                  ),
-                ),
-                if (_cacheService.isSupported) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    '本地离线缓存：已存 ${_cachedSongIds.length} / ${_playableSongs.length} 首（占用 $mbText MB）',
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFF4A342B),
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            if (!requestedBytes && _cacheService.isSupported) {
+              requestedBytes = true;
+              _cacheService.getTotalCacheBytes().then((bytes) {
+                if (!ctx.mounted) return;
+                setSheetState(() {
+                  mbText = (bytes / (1024 * 1024)).toStringAsFixed(1);
+                });
+              }).catchError((_) {});
+            }
+
+            Future<void> togglePauseOnBg(bool nextVal) async {
+              await _setPauseOnBackground(nextVal);
+              setSheetState(() {});
+            }
+
+            return SafeArea(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.settings_rounded,
+                          color: Color(0xFFB71C1C),
+                          size: 26,
+                        ),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            '设置',
+                            style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFF2C1E1A),
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '关闭',
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          icon: const Icon(
+                            Icons.close_rounded,
+                            color: Color(0xFF6D5850),
+                            size: 26,
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                ],
-                const SizedBox(height: 20),
-                ElevatedButton.icon(
-                  onPressed: () async {
-                    Navigator.of(ctx).pop();
-                    setState(() => _isLoadingList = true);
-                    _lyricMemoryCache.clear();
-                    await _syncCloudPlaylist(isInitial: true);
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFB71C1C),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                  icon: const Icon(Icons.refresh, size: 24),
-                  label: const Text(
-                    '立即同步云端歌单',
-                    style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
-                  ),
-                ),
-                if (_cacheService.isSupported && _cachedSongIds.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  OutlinedButton.icon(
-                    onPressed: () async {
-                      Navigator.of(ctx).pop();
-                      await _cacheService.clearCache();
-                      _lyricMemoryCache.clear();
-                      if (!mounted) return;
-                      setState(() => _cachedSongIds = <String>{});
-                    },
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFFB71C1C),
-                      side: const BorderSide(color: Color(0xFFB71C1C)),
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
+                    const SizedBox(height: 12),
+                    Material(
+                      color: const Color(0xFFFBF3E6),
+                      borderRadius: BorderRadius.circular(16),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(16),
+                        onTap: () => togglePauseOnBg(!_pauseOnBackground),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 14,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: const Color(0xFFEAD9BE)),
+                          ),
+                          child: Row(
+                            children: [
+                              const Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '回到后台运行时暂停音乐播放',
+                                      style: TextStyle(
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.bold,
+                                        color: Color(0xFF2C1E1A),
+                                      ),
+                                    ),
+                                    SizedBox(height: 4),
+                                    Text(
+                                      '切回桌面、切换其他应用或锁屏进入后台时自动暂停',
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        color: Color(0xFF6D5850),
+                                        height: 1.4,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Switch(
+                                value: _pauseOnBackground,
+                                activeThumbColor: Colors.white,
+                                activeTrackColor: const Color(0xFFB71C1C),
+                                inactiveThumbColor: const Color(0xFF7A6359),
+                                inactiveTrackColor: const Color(0xFFE8D9C5),
+                                onChanged: togglePauseOnBg,
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
-                    icon: const Icon(Icons.delete_outline, size: 22),
-                    label: const Text(
-                      '清理本地离线缓存',
+                    const SizedBox(height: 20),
+                    const Divider(color: Color(0xFFEAD9BE), height: 1),
+                    const SizedBox(height: 16),
+                    const Text(
+                      '家属维护',
                       style: TextStyle(
                         fontSize: 17,
                         fontWeight: FontWeight.bold,
+                        color: Color(0xFF4A342B),
                       ),
                     ),
-                  ),
-                ],
-              ],
-            ),
-          ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      '云端歌单地址：\n${AppConfig.playlistUrl}',
+                      style: TextStyle(
+                        fontSize: 15,
+                        color: Color(0xFF6D5850),
+                        height: 1.5,
+                      ),
+                    ),
+                    if (_cacheService.isSupported) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        mbText == null
+                            ? '本地离线缓存：已存 ${_cachedSongIds.length} / ${_playableSongs.length} 首'
+                            : '本地离线缓存：已存 ${_cachedSongIds.length} / ${_playableSongs.length} 首（占用 $mbText MB）',
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF4A342B),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    ElevatedButton.icon(
+                      onPressed: () async {
+                        Navigator.of(ctx).pop();
+                        setState(() => _isLoadingList = true);
+                        _lyricMemoryCache.clear();
+                        await _syncCloudPlaylist(isInitial: true);
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFB71C1C),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      icon: const Icon(Icons.refresh, size: 24),
+                      label: const Text(
+                        '立即同步云端歌单',
+                        style: TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    if (_cacheService.isSupported &&
+                        _cachedSongIds.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          Navigator.of(ctx).pop();
+                          await _cacheService.clearCache();
+                          _lyricMemoryCache.clear();
+                          if (!mounted) return;
+                          setState(() => _cachedSongIds = <String>{});
+                        },
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFFB71C1C),
+                          side: const BorderSide(color: Color(0xFFB71C1C)),
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        icon: const Icon(Icons.delete_outline, size: 22),
+                        label: const Text(
+                          '清理本地离线缓存',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          },
         );
       },
     );
@@ -628,6 +774,7 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _cancelDownloadAll = true;
     _sleepTimer?.cancel();
     _playerStateSub?.cancel();
@@ -662,13 +809,13 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
             constraints: const BoxConstraints(maxWidth: 560),
             child: Column(
               children: [
-                // 顶部复古红标题栏（长按弹出家属维护入口）
+                // 顶部复古红标题栏（点击右侧齿轮或长按标题栏弹出设置）
                 GestureDetector(
-                  onLongPress: _openMaintenanceSheet,
+                  onLongPress: _openSettingsSheet,
                   child: Container(
                     width: double.infinity,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 20,
+                      horizontal: 16,
                       vertical: 14,
                     ),
                     decoration: const BoxDecoration(
@@ -691,6 +838,8 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
                         const Expanded(
                           child: Text(
                             '红歌匣子',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 26,
                               fontWeight: FontWeight.w800,
@@ -716,6 +865,26 @@ class _PlayerHomePageState extends State<PlayerHomePage> {
                               fontSize: 16,
                               fontWeight: FontWeight.bold,
                               color: Color(0xFFFFF8E1),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Tooltip(
+                          message: '设置',
+                          child: Material(
+                            color: const Color.fromRGBO(255, 255, 255, 0.18),
+                            shape: const CircleBorder(),
+                            child: InkWell(
+                              customBorder: const CircleBorder(),
+                              onTap: _openSettingsSheet,
+                              child: const Padding(
+                                padding: EdgeInsets.all(7),
+                                child: Icon(
+                                  Icons.settings_rounded,
+                                  color: Color(0xFFFFF8E1),
+                                  size: 22,
+                                ),
+                              ),
                             ),
                           ),
                         ),
