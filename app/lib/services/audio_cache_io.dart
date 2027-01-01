@@ -8,6 +8,8 @@ import 'audio_cache_service.dart';
 class IoAudioCacheService implements AudioCacheService {
   Directory? _cacheDir;
   final Map<String, Future<String?>> _inFlight = {};
+  final Map<String, List<CacheProgressCallback>> _progressListeners = {};
+  final Map<String, double?> _latestProgress = {};
 
   @override
   bool get isSupported => true;
@@ -53,7 +55,10 @@ class IoAudioCacheService implements AudioCacheService {
   }
 
   @override
-  Future<String?> cacheSong(Song song) async {
+  Future<String?> cacheSong(
+    Song song, {
+    CacheProgressCallback? onProgress,
+  }) async {
     if (song.url.isEmpty) return null;
     // 顺手缓存歌词（如有）
     if (song.lyricUrl != null) {
@@ -61,7 +66,19 @@ class IoAudioCacheService implements AudioCacheService {
     }
 
     final existing = await getLocalPath(song);
-    if (existing != null) return existing;
+    if (existing != null) {
+      onProgress?.call(1.0);
+      return existing;
+    }
+
+    if (onProgress != null) {
+      _progressListeners
+          .putIfAbsent(song.id, () => <CacheProgressCallback>[])
+          .add(onProgress);
+      if (_latestProgress.containsKey(song.id)) {
+        onProgress(_latestProgress[song.id]);
+      }
+    }
 
     final running = _inFlight[song.id];
     if (running != null) return running;
@@ -72,6 +89,17 @@ class IoAudioCacheService implements AudioCacheService {
       return await future;
     } finally {
       _inFlight.remove(song.id);
+      _progressListeners.remove(song.id);
+      _latestProgress.remove(song.id);
+    }
+  }
+
+  void _emitProgress(String songId, double? progress) {
+    _latestProgress[songId] = progress;
+    final listeners = _progressListeners[songId];
+    if (listeners == null || listeners.isEmpty) return;
+    for (final cb in List<CacheProgressCallback>.of(listeners)) {
+      cb(progress);
     }
   }
 
@@ -124,9 +152,25 @@ class IoAudioCacheService implements AudioCacheService {
       if (response.statusCode != 200) {
         return null;
       }
+      final totalBytes = response.contentLength ?? -1;
+      int receivedBytes = 0;
+      double lastReported = -1.0;
+      int lastReportMs = 0;
+      _emitProgress(song.id, totalBytes > 0 ? 0.0 : null);
+
       sink = partFile.openWrite();
       await for (final chunk in response.stream) {
         sink.add(chunk);
+        receivedBytes += chunk.length;
+        if (totalBytes > 0) {
+          final progress = (receivedBytes / totalBytes).clamp(0.0, 0.99);
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (progress - lastReported >= 0.01 || nowMs - lastReportMs >= 120) {
+            lastReported = progress;
+            lastReportMs = nowMs;
+            _emitProgress(song.id, progress);
+          }
+        }
       }
       await sink.flush();
       await sink.close();
@@ -137,6 +181,7 @@ class IoAudioCacheService implements AudioCacheService {
         return null;
       }
       final saved = await partFile.rename(finalPath);
+      _emitProgress(song.id, 1.0);
       return saved.path;
     } catch (_) {
       try {

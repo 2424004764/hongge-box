@@ -12,7 +12,11 @@ class WebAudioCacheService implements AudioCacheService {
   Future<Set<String>> getCachedSongIds(List<Song> songs) async => <String>{};
 
   @override
-  Future<String?> cacheSong(Song song) async => null;
+  Future<String?> cacheSong(
+    Song song, {
+    CacheProgressCallback? onProgress,
+  }) async =>
+      null;
 
   @override
   Future<String?> getCachedLyricText(Song song) async => null;

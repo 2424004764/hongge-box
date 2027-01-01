@@ -85,6 +85,8 @@ class _PlayerHomePageState extends State<PlayerHomePage>
   bool _cancelDownloadAll = false;
   int _downloadDone = 0;
   int _downloadTotal = 0;
+  String? _currentDownloadingSongId;
+  final Map<String, double?> _songCacheProgress = <String, double?>{};
 
   // 定时关闭：0=关闭, 30=30分钟, 60=60分钟
   int _sleepMinutesSelected = 0;
@@ -403,13 +405,35 @@ class _PlayerHomePageState extends State<PlayerHomePage>
 
   void _autoCacheInBackground(Song song) {
     if (!_cacheService.isSupported || _cachedSongIds.contains(song.id)) return;
-    _cacheService.cacheSong(song).then((path) {
-      if (path != null && mounted) {
+    _cacheSongWithProgress(song);
+  }
+
+  Future<String?> _cacheSongWithProgress(Song song) async {
+    if (!_cacheService.isSupported || _cachedSongIds.contains(song.id)) {
+      return null;
+    }
+    if (mounted) {
+      setState(() {
+        _songCacheProgress[song.id] = 0.0;
+      });
+    }
+    final saved = await _cacheService.cacheSong(
+      song,
+      onProgress: (progress) {
+        if (!mounted) return;
         setState(() {
-          _cachedSongIds = {..._cachedSongIds, song.id};
+          _songCacheProgress[song.id] = progress;
         });
+      },
+    );
+    if (!mounted) return saved;
+    setState(() {
+      _songCacheProgress.remove(song.id);
+      if (saved != null) {
+        _cachedSongIds = {..._cachedSongIds, song.id};
       }
     });
+    return saved;
   }
 
   Future<void> _startOrStopCacheAll() async {
@@ -428,16 +452,17 @@ class _PlayerHomePageState extends State<PlayerHomePage>
       _cancelDownloadAll = false;
       _downloadDone = 0;
       _downloadTotal = targets.length;
+      _currentDownloadingSongId = null;
     });
 
     for (final song in targets) {
       if (_cancelDownloadAll || !mounted) break;
-      final saved = await _cacheService.cacheSong(song);
+      setState(() {
+        _currentDownloadingSongId = song.id;
+      });
+      await _cacheSongWithProgress(song);
       if (!mounted) break;
       setState(() {
-        if (saved != null) {
-          _cachedSongIds = {..._cachedSongIds, song.id};
-        }
         _downloadDone += 1;
       });
     }
@@ -446,6 +471,7 @@ class _PlayerHomePageState extends State<PlayerHomePage>
     setState(() {
       _isDownloadingAll = false;
       _cancelDownloadAll = false;
+      _currentDownloadingSongId = null;
     });
   }
 
@@ -977,7 +1003,24 @@ class _PlayerHomePageState extends State<PlayerHomePage>
                 if (_shouldShowCacheAllButton)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-                    child: Material(
+                    child: Builder(
+                      builder: (context) {
+                        final activeProg = _currentDownloadingSongId != null
+                            ? _songCacheProgress[_currentDownloadingSongId!]
+                            : null;
+                        final smoothProgress = _downloadTotal > 0
+                            ? ((_downloadDone + (activeProg ?? 0.0)) /
+                                    _downloadTotal)
+                                .clamp(0.0, 1.0)
+                            : 0.0;
+                        final activeIndex =
+                            (_downloadDone + 1).clamp(1, _downloadTotal > 0 ? _downloadTotal : 1);
+                        final cacheBannerText = _isDownloadingAll
+                            ? (activeProg != null
+                                ? '正在缓存 $activeIndex / $_downloadTotal 首 · ${(activeProg * 100).round()}%（点此停止）'
+                                : '正在缓存 $_downloadDone / $_downloadTotal 首（点此停止）')
+                            : '一键缓存全部红歌（还剩 $_uncachedCount 首）';
+                        return Material(
                       color: _isDownloadingAll
                           ? const Color(0xFFFFF3E0)
                           : const Color(0xFFE8F5E9),
@@ -1015,16 +1058,18 @@ class _PlayerHomePageState extends State<PlayerHomePage>
                                         : const Color(0xFF1B5E20),
                                   ),
                                   const SizedBox(width: 8),
-                                  Text(
-                                    _isDownloadingAll
-                                        ? '正在缓存 $_downloadDone / $_downloadTotal 首（点此停止）'
-                                        : '一键缓存全部红歌（还剩 $_uncachedCount 首）',
-                                    style: TextStyle(
-                                      fontSize: 17,
-                                      fontWeight: FontWeight.bold,
-                                      color: _isDownloadingAll
-                                          ? const Color(0xFFE65100)
-                                          : const Color(0xFF1B5E20),
+                                  Flexible(
+                                    child: Text(
+                                      cacheBannerText,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 17,
+                                        fontWeight: FontWeight.bold,
+                                        color: _isDownloadingAll
+                                            ? const Color(0xFFE65100)
+                                            : const Color(0xFF1B5E20),
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -1034,7 +1079,7 @@ class _PlayerHomePageState extends State<PlayerHomePage>
                                 ClipRRect(
                                   borderRadius: BorderRadius.circular(6),
                                   child: LinearProgressIndicator(
-                                    value: _downloadDone / _downloadTotal,
+                                    value: smoothProgress,
                                     minHeight: 7,
                                     backgroundColor: const Color(0xFFFFE0B2),
                                     valueColor:
@@ -1048,6 +1093,8 @@ class _PlayerHomePageState extends State<PlayerHomePage>
                           ),
                         ),
                       ),
+                        );
+                      },
                     ),
                   ),
 
@@ -1130,6 +1177,9 @@ class _PlayerHomePageState extends State<PlayerHomePage>
                               final item = _songs[index];
                               final selected = index == _currentIndex;
                               final isCached = _cachedSongIds.contains(item.id);
+                              final isCaching =
+                                  _songCacheProgress.containsKey(item.id);
+                              final cacheProg = _songCacheProgress[item.id];
                               return Material(
                                 color: selected
                                     ? const Color(0xFFFDECE8)
@@ -1186,7 +1236,53 @@ class _PlayerHomePageState extends State<PlayerHomePage>
                                             ),
                                           ),
                                         ),
-                                        if (isCached && !selected)
+                                        if (isCaching) ...[
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 3,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFFFFF3E0),
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                SizedBox(
+                                                  width: 12,
+                                                  height: 12,
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                    value: cacheProg,
+                                                    strokeWidth: 2,
+                                                    backgroundColor:
+                                                        const Color(0xFFFFE0B2),
+                                                    valueColor:
+                                                        const AlwaysStoppedAnimation<
+                                                            Color>(
+                                                      Color(0xFFE65100),
+                                                    ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 5),
+                                                Text(
+                                                  cacheProg == null
+                                                      ? '缓存中'
+                                                      : '缓存中 ${(cacheProg * 100).round()}%',
+                                                  style: const TextStyle(
+                                                    fontSize: 13,
+                                                    fontWeight: FontWeight.bold,
+                                                    color: Color(0xFFE65100),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          if (selected)
+                                            const SizedBox(width: 6),
+                                        ] else if (isCached && !selected)
                                           Container(
                                             padding: const EdgeInsets.symmetric(
                                               horizontal: 8,

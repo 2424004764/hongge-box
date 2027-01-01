@@ -2,6 +2,9 @@ import '../models/song.dart';
 import 'audio_cache_web.dart' if (dart.library.io) 'audio_cache_io.dart'
     as impl;
 
+/// 单首音频缓存进度回调：0.0 ~ 1.0；若服务端未返回总长度则为 null
+typedef CacheProgressCallback = void Function(double? progress);
+
 abstract class AudioCacheService {
   bool get isSupported;
 
@@ -12,7 +15,7 @@ abstract class AudioCacheService {
   Future<Set<String>> getCachedSongIds(List<Song> songs);
 
   /// 下载并缓存单首歌曲（同时顺手缓存同名歌词），返回本地音频路径
-  Future<String?> cacheSong(Song song);
+  Future<String?> cacheSong(Song song, {CacheProgressCallback? onProgress});
 
   /// 读取本地离线缓存的歌词文本
   Future<String?> getCachedLyricText(Song song);
