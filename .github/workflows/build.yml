@@ -7,6 +7,11 @@ on:
       - 'app/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:
+    inputs:
+      release_notes:
+        description: '可选：自定义本次更新说明（留空则自动按提交记录生成）'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -17,6 +22,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Java (for Android build)
         uses: actions/setup-java@v4
@@ -129,17 +136,42 @@ jobs:
       - name: Publish Android APK to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CUSTOM_NOTES: ${{ github.event.inputs.release_notes }}
         run: |
           TAG="v1.0.${{ github.run_number }}"
           cp app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk hongge-box-android-arm64.apk
           cp app/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk hongge-box-android-v7a.apk
-          NOTES="红歌匣子 Android 独立安装包 ${TAG}（Cloudflare R2 托管 · 固定正式签名版，可直接覆盖更新）
-          - 包名：\`com.fologde.hongge_box\`
-          - 版本号：\`1.0.${{ github.run_number }}\`（versionCode: ${{ github.run_number }}）
-          - 绝大多数安卓手机请下载：**hongge-box-android-arm64.apk**（精简单架构版）
-          - 极老款 32 位安卓手机请下载：hongge-box-android-v7a.apk
-          - 功能：底部固定播控底座、一键离线缓存全部红歌、LRC 同步大字歌词、歌单加载提示与下拉刷新"
+
+          PREV_TAG=$(git tag --list 'v*' --sort=-version:refname | head -n 1 || true)
+          if [ -n "$CUSTOM_NOTES" ]; then
+            CHANGES="$CUSTOM_NOTES"
+          elif [ -n "$PREV_TAG" ]; then
+            CHANGES=$(git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:"- %s (%h)")
+          else
+            CHANGES=""
+          fi
+          if [ -z "$CHANGES" ]; then
+            CHANGES=$(git log -1 --pretty=format:"- %s (%h)")
+          fi
+
+          {
+            echo "红歌匣子 Android 独立安装包 ${TAG}（Cloudflare R2 托管 · 固定正式签名版，可直接覆盖更新）"
+            echo ""
+            echo "### 本次更新"
+            echo "$CHANGES"
+            echo ""
+            echo "### 安装说明"
+            echo "- 包名：\`com.fologde.hongge_box\`"
+            echo "- 版本号：\`1.0.${{ github.run_number }}\`（versionCode: ${{ github.run_number }}）"
+            echo "- 绝大多数安卓手机请下载：**hongge-box-android-arm64.apk**（精简单架构版）"
+            echo "- 极老款 32 位安卓手机请下载：hongge-box-android-v7a.apk"
+            if [ -n "$PREV_TAG" ]; then
+              echo ""
+              echo "完整代码对比：https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
+            fi
+          } > release_notes.md
+
           gh release create "$TAG" hongge-box-android-arm64.apk hongge-box-android-v7a.apk \
             --latest \
             --title "红歌匣子 ${TAG} (Android APK)" \
-            --notes "$NOTES"
+            --notes-file release_notes.md
