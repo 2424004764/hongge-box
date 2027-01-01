@@ -76,6 +76,7 @@ class _PlayerHomePageState extends State<PlayerHomePage>
   bool _singleLoop = false;
   bool _pauseOnBackground = false;
   bool _isInBackground = false;
+  bool _pausedByBackground = false;
   String? _notice;
   String? _playError;
 
@@ -134,9 +135,22 @@ class _PlayerHomePageState extends State<PlayerHomePage>
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached;
     _isInBackground = inBackground;
-    if (inBackground && _pauseOnBackground) {
-      if (_player.playing || _isPlaying) {
+
+    if (inBackground) {
+      if (_pauseOnBackground && (_player.playing || _isPlaying)) {
+        _pausedByBackground = true;
         _player.pause();
+      }
+    } else if (state == AppLifecycleState.resumed) {
+      if (_pausedByBackground) {
+        _pausedByBackground = false;
+        if (_pauseOnBackground && !_player.playing) {
+          if (_player.audioSource != null) {
+            _player.play();
+          } else if (_currentSong != null && _currentSong!.url.isNotEmpty) {
+            _loadAndPlayIndex(_currentIndex, autoPlay: true);
+          }
+        }
       }
     }
   }
@@ -370,8 +384,13 @@ class _PlayerHomePageState extends State<PlayerHomePage>
         // 边播边存：后台顺手缓存到本地
         _autoCacheInBackground(song);
       }
-      if (autoPlay && !(_pauseOnBackground && _isInBackground)) {
-        await _player.play();
+      if (autoPlay) {
+        if (_pauseOnBackground && _isInBackground) {
+          _pausedByBackground = true;
+        } else {
+          _pausedByBackground = false;
+          await _player.play();
+        }
       }
     } catch (_) {
       if (!mounted) return;
@@ -431,6 +450,7 @@ class _PlayerHomePageState extends State<PlayerHomePage>
   }
 
   Future<void> _togglePlayPause() async {
+    _pausedByBackground = false;
     final song = _currentSong;
     if (song == null) return;
 
@@ -469,6 +489,9 @@ class _PlayerHomePageState extends State<PlayerHomePage>
   Future<void> _handleSongCompleted() async {
     if (_songs.isEmpty) return;
     final shouldPlay = !(_pauseOnBackground && _isInBackground);
+    if (!shouldPlay) {
+      _pausedByBackground = true;
+    }
     if (_singleLoop) {
       await _player.seek(Duration.zero);
       if (shouldPlay) {
@@ -489,6 +512,9 @@ class _PlayerHomePageState extends State<PlayerHomePage>
   }
 
   Future<void> _setPauseOnBackground(bool value) async {
+    if (!value) {
+      _pausedByBackground = false;
+    }
     setState(() => _pauseOnBackground = value);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefPauseOnBackground, value);
@@ -518,6 +544,7 @@ class _PlayerHomePageState extends State<PlayerHomePage>
         }
         if (_sleepRemainingSeconds <= 1) {
           timer.cancel();
+          _pausedByBackground = false;
           _player.pause();
           setState(() {
             _sleepMinutesSelected = 0;
@@ -644,7 +671,7 @@ class _PlayerHomePageState extends State<PlayerHomePage>
                                     ),
                                     SizedBox(height: 4),
                                     Text(
-                                      '切回桌面、切换其他应用或锁屏进入后台时自动暂停',
+                                      '切回桌面、切换其他应用或锁屏时自动暂停，回到应用自动恢复播放',
                                       style: TextStyle(
                                         fontSize: 14,
                                         color: Color(0xFF6D5850),
